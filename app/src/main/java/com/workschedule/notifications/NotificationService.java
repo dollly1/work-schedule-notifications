@@ -4,22 +4,22 @@ import android.os.Process;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
-public final class TeamsService extends ITeamsControl.Stub {
-    static final String TEAMS_PACKAGE = "com.microsoft.teams";
+public final class NotificationService extends INotificationControl.Stub {
     private static final String PERMISSION = "android.permission.POST_NOTIFICATIONS";
 
-    public TeamsService() {}
+    public NotificationService() {}
 
     @Override public void destroy() {
         Process.killProcess(Process.myPid());
     }
 
-    @Override public String setEnabled(boolean enabled, int userId) {
+    @Override public String setEnabled(String packageName, boolean enabled, int userId) {
         if (userId < 0) return "Некорректный профиль Android";
+        if (packageName == null || !packageName.matches("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+")) return "Недопустимое имя приложения";
         try {
             java.lang.Process command = new ProcessBuilder("/system/bin/pm",
                 enabled ? "grant" : "revoke", "--user", Integer.toString(userId),
-                TEAMS_PACKAGE, PERMISSION).redirectErrorStream(true).start();
+                packageName, PERMISSION).redirectErrorStream(true).start();
             String output = new String(command.getInputStream().readAllBytes(),
                 StandardCharsets.UTF_8).trim();
             if (command.waitFor() == 0) return "";

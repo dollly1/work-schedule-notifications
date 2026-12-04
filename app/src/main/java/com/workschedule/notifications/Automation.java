@@ -26,8 +26,8 @@ final class Automation {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static final Shizuku.UserServiceArgs SERVICE = new Shizuku.UserServiceArgs(
-        new ComponentName("com.workschedule.notifications", TeamsService.class.getName()))
-        .daemon(false).processNameSuffix("teams").version(1);
+        new ComponentName("com.workschedule.notifications", NotificationService.class.getName()))
+        .daemon(false).processNameSuffix("notifications").version(2);
     private static final List<Runnable> CALLBACKS = new ArrayList<>();
     private static boolean running;
     private static boolean rerun;
@@ -82,45 +82,56 @@ final class Automation {
         SharedPreferences prefs = prefs(context);
         ShiftPlan plan = plan(context);
         boolean active = prefs.getBoolean("active", false) && plan != null;
-        boolean restore = prefs.getBoolean("restore", false);
-        if (!active && !restore) {
-            finish(context, "Автоматизация выключена", null);
-            return;
-        }
-
+        var selected = active ? ManagedApps.selected(prefs) : java.util.Set.<String>of();
+        var originals = ManagedApps.originals(prefs);
+        var packages = new java.util.TreeSet<>(originals.keySet());
+        packages.addAll(selected);
         ZonedDateTime now = ZonedDateTime.now();
         ZonedDateTime next = active ? plan.nextChange(now) : null;
-        boolean enabled = active ? plan.workingAt(now) : prefs.getBoolean("initialEnabled", true);
-        ZonedDateTime retry = now.plusMinutes(15);
-        if (next != null && next.isBefore(retry)) retry = next;
-
-        try {
-            context.getPackageManager().getApplicationInfo(TeamsService.TEAMS_PACKAGE, 0);
-        } catch (PackageManager.NameNotFoundException error) {
-            finish(context, "Teams не найден в этом профиле Android", next);
+        boolean working = active && plan.workingAt(now);
+        String success = active ? (working ? "Уведомления включены" : "Уведомления выключены")
+            : "Автоматизация выключена";
+        if (packages.isEmpty()) {
+            finish(context, success, next);
             return;
         }
         if (!hasShizuku()) {
-            finish(context, "Запусти Shizuku и предоставь доступ. Расписание ждёт подключения.", next);
+            finish(context, "Для изменения уведомлений подключи Shizuku.", next);
             return;
         }
-
-        boolean currentlyEnabled = context.getPackageManager().checkPermission(
-            "android.permission.POST_NOTIFICATIONS", TeamsService.TEAMS_PACKAGE)
-            == PackageManager.PERMISSION_GRANTED;
-
-        if (active && !restore) {
-            prefs.edit().putBoolean("initialEnabled", currentlyEnabled).putBoolean("restore", true).apply();
+        var changes = new java.util.LinkedHashMap<String, Boolean>();
+        int missing = 0;
+        var pm = context.getPackageManager();
+        for (String pkg : packages) {
+            try {
+                pm.getApplicationInfo(pkg, 0);
+            } catch (PackageManager.NameNotFoundException error) {
+                ManagedApps.forget(prefs, pkg);
+                if (selected.contains(pkg)) missing++;
+                continue;
+            }
+            boolean current = pm.checkPermission(android.Manifest.permission.POST_NOTIFICATIONS, pkg)
+                == PackageManager.PERMISSION_GRANTED;
+            boolean manage = selected.contains(pkg);
+            boolean desired = manage ? working : originals.get(pkg);
+            if (manage && !ManagedApps.remember(prefs, pkg, current)) {
+                finish(context, "Не удалось сохранить исходные разрешения", now.plusMinutes(5));
+                return;
+            }
+            if (current != desired) changes.put(pkg, desired);
+            else if (!manage) ManagedApps.forget(prefs, pkg);
         }
-        if (currentlyEnabled == enabled) {
-            complete(context, active, enabled, next);
+        String report = missing == 0 ? success : "Недоступно выбранных приложений: " + missing;
+        if (changes.isEmpty()) {
+            finish(context, report, next);
             return;
         }
-
+        ZonedDateTime retry = now.plusMinutes(5);
+        if (next != null && next.isBefore(retry)) retry = next;
         final ZonedDateTime retryAt = retry;
         int userId = android.os.Process.myUid() / 100000;
         class Connection implements ServiceConnection {
-            private boolean completed;
+            private volatile boolean completed;
             private final Runnable timeout = () -> end("Shizuku не ответил вовремя");
 
             void start() {
@@ -141,21 +152,36 @@ final class Automation {
                 } catch (RuntimeException ignored) {
                     // The binder may already have disconnected.
                 }
-                if (error.isEmpty()) complete(context, active, enabled, next);
-                else finish(context, "Не удалось переключить Teams. " + error, retryAt);
+                if (error.isEmpty()) finish(context, report, next);
+                else finish(context, "Не удалось изменить уведомления. " + error, retryAt);
             }
 
             @Override public void onServiceConnected(ComponentName name, IBinder binder) {
                 if (completed) return;
                 WORKER.execute(() -> {
-                    String result;
-                    try {
-                        result = ITeamsControl.Stub.asInterface(binder).setEnabled(enabled, userId);
-                    } catch (Exception error) {
-                        result = error.toString();
+                    var control = INotificationControl.Stub.asInterface(binder);
+                    var failed = new ArrayList<String>();
+                    var restored = new ArrayList<String>();
+                    for (var entry : changes.entrySet()) {
+                        if (completed) return;
+                        String pkg = entry.getKey();
+                        try {
+                            String error = control.setEnabled(pkg, entry.getValue(), userId);
+                            if (!error.isEmpty()) failed.add(pkg);
+                            else if (!selected.contains(pkg)) restored.add(pkg);
+                        } catch (android.os.RemoteException error) {
+                            failed.add(pkg);
+                            break;
+                        } catch (RuntimeException error) {
+                            failed.add(pkg);
+                        }
                     }
-                    String response = result;
-                    MAIN.post(() -> end(response));
+                    String response = String.join(", ", failed);
+                    MAIN.post(() -> {
+                        if (completed) return;
+                        restored.forEach(pkg -> ManagedApps.forget(prefs, pkg));
+                        end(response);
+                    });
                 });
             }
 
@@ -164,14 +190,6 @@ final class Automation {
             }
         }
         new Connection().start();
-    }
-
-    private static void complete(Context context, boolean active, boolean enabled, ZonedDateTime next) {
-        if (!active) prefs(context).edit().remove("restore").remove("initialEnabled").apply();
-        String status = active
-            ? (enabled ? "Уведомления Teams включены" : "Уведомления Teams выключены")
-            : "Автоматизация выключена";
-        finish(context, status, next);
     }
 
     private static void finish(Context context, String status, ZonedDateTime next) {

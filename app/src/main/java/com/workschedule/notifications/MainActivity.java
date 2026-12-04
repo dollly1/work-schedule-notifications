@@ -39,8 +39,8 @@ public final class MainActivity extends Activity {
     private static final int MUTED = 0xff4d5c77;
     private static final int BLUE = 0xff454570;
     private static final int BORDER = 0xffe3e1da;
-    private static final int[] TINT = {0xffffe7a9, 0xffe0e5ff, 0xffdbefe9, 0xffeef1f7};
-    private static final int[] SHADE = {0xff684500, 0xff35449c, 0xff275e50, 0xff495772};
+    private static final int[] TINT = {0xffffe7a9, 0xffffe7a9, 0xffdfede7, 0xffe5efe9};
+    private static final int[] SHADE = {0xff684500, 0xff684500, 0xff31594b, 0xff31594b};
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
     private LocalDate selected = LocalDate.now();
     private YearMonth month = YearMonth.from(selected);
@@ -132,12 +132,7 @@ public final class MainActivity extends Activity {
         } else {
             addSelected(content, plan);
             addCalendar(content, plan);
-            if (plan != null) {
-                String status = Automation.prefs(this).getString("status", "Автоматизация выключена");
-                boolean active = Automation.prefs(this).getBoolean("active", false);
-                String summary = active ? status : "Настроить уведомления Teams";
-                content.addView(action(summary, WHITE, INK, () -> switchPage(true)));
-            }
+            content.addView(action("Настроить уведомления", WHITE, INK, () -> switchPage(true)));
         }
         LinearLayout navigation = row();
         navigation.setBackgroundColor(WHITE);
@@ -230,8 +225,8 @@ public final class MainActivity extends Activity {
         boolean chosen = date.equals(selected);
         boolean today = date.equals(LocalDate.now());
         ShiftPlan.Shift shift = plan == null ? null : plan.shift(date);
-        int color = chosen ? INK : inMonth && shift != null ? TINT[shift.ordinal()] : WHITE;
-        int textColor = chosen ? WHITE : !inMonth || shift == null ? MUTED : SHADE[shift.ordinal()];
+        int color = inMonth && shift != null ? TINT[shift.ordinal()] : WHITE;
+        int textColor = !inMonth || shift == null ? MUTED : SHADE[shift.ordinal()];
         LinearLayout cell = column();
         TextView number = label(Integer.toString(date.getDayOfMonth()), 16, textColor, true);
         number.setGravity(Gravity.CENTER);
@@ -243,7 +238,9 @@ public final class MainActivity extends Activity {
         }
         cell.setMinimumHeight(dp(48));
         cell.setGravity(Gravity.CENTER);
-        cell.setBackground(touch(color, 10, today && !chosen ? BLUE : color));
+        GradientDrawable fill = shape(color, 10, today ? BLUE : color);
+        if (chosen) fill.setStroke(dp(2), INK);
+        cell.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), fill, null));
         cell.setContentDescription(date.format(DateTimeFormatter.ofPattern("d MMMM", RU))
             + (shift == null ? "" : ", " + shift.label) + (today ? ", сегодня" : ""));
         cell.setFocusable(true);
@@ -318,16 +315,22 @@ public final class MainActivity extends Activity {
         LinearLayout card = card(content);
         var prefs = Automation.prefs(this);
         boolean active = prefs.getBoolean("active", false);
-        card.addView(label("Уведомления Teams", 20, INK, true));
-        boolean connected = Automation.hasShizuku();
-        boolean teams;
-        try {
-            getPackageManager().getApplicationInfo(TeamsService.TEAMS_PACKAGE, 0);
-            teams = true;
-        } catch (PackageManager.NameNotFoundException missing) {
-            teams = false;
+        card.addView(label("Уведомления", 20, INK, true));
+        var selection = ManagedApps.selected(prefs);
+        var names = new java.util.ArrayList<String>();
+        for (String pkg : selection) {
+            try {
+                names.add(getPackageManager().getApplicationInfo(pkg, 0).loadLabel(getPackageManager()).toString());
+            } catch (PackageManager.NameNotFoundException missing) {
+                names.add(pkg);
+            }
         }
-        String status = active || prefs.getBoolean("restore", false)
+        java.util.Collections.sort(names);
+        card.addView(label(names.isEmpty() ? "Выбери приложения для работы по графику смен."
+            : String.join(", ", names), 14, MUTED, false));
+        card.addView(action("Выбрать приложения", 0xffeeecf5, BLUE, this::pickApps));
+        boolean connected = Automation.hasShizuku();
+        String status = active || !ManagedApps.originals(prefs).isEmpty()
             ? prefs.getString("status", "Применяем расписание…")
             : "Автоматизация выключена";
         TextView state = label(status, 15, INK, false);
@@ -339,7 +342,7 @@ public final class MainActivity extends Activity {
                 .format(DateTimeFormatter.ofPattern("d MMMM, HH:mm", RU));
             card.addView(label("Следующая проверка · " + time, 13, MUTED, false));
         }
-        if (active || (teams && connected && plan != null)) {
+        if (active || (!selection.isEmpty() && connected && plan != null)) {
             card.addView(action(active ? "Выключить автоматизацию" : "Включить по графику",
                 INK, WHITE, () -> {
                     prefs.edit().putBoolean("active", !active).apply();
@@ -353,8 +356,6 @@ public final class MainActivity extends Activity {
         }
         LinearLayout access = card(content);
         access.addView(label("Подключение", 20, INK, true));
-        connectionRow(access, "Microsoft Teams", teams ? "В этом профиле" : "Не найден", teams);
-        if (!teams) access.addView(label("Установи календарь и Teams в одном профиле Android.", 14, MUTED, false));
         connectionRow(access, "Shizuku", connected ? "Подключён" : "Нет доступа", connected);
         if (!connected) access.addView(action("Подключить Shizuku", 0xffeeecf5, BLUE, this::connectShizuku));
         boolean exact = Automation.exact(this);
@@ -367,6 +368,32 @@ public final class MainActivity extends Activity {
                 openExternal(intent);
             }));
         }
+    }
+
+    private void pickApps() {
+        var entries = ManagedApps.choices(this);
+        if (entries.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("Приложения")
+                .setMessage("В этом профиле нет приложений с доступной настройкой уведомлений.")
+                .setPositiveButton("ОК", null).show();
+            return;
+        }
+        var prefs = Automation.prefs(this);
+        var draft = new java.util.HashSet<>(ManagedApps.selected(prefs));
+        String[] names = entries.stream().map(ManagedApps.Entry::name).toArray(String[]::new);
+        boolean[] checked = new boolean[entries.size()];
+        for (int i = 0; i < entries.size(); i++) checked[i] = draft.contains(entries.get(i).pkg());
+        new AlertDialog.Builder(this).setTitle("Приложения по графику")
+            .setMultiChoiceItems(names, checked, (dialog, index, enabled) -> {
+                String pkg = entries.get(index).pkg();
+                if (enabled) draft.add(pkg);
+                else draft.remove(pkg);
+            }).setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить", (dialog, button) -> {
+                ManagedApps.select(prefs, draft);
+                render();
+                sync();
+            }).show();
     }
 
     private void connectionRow(LinearLayout card, String name, String detail, boolean ready) {
