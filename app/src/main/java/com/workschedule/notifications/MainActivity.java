@@ -33,14 +33,9 @@ import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
     private static final Locale RU = Locale.forLanguageTag("ru");
-    private static final int PAPER = 0xfff7f6f2;
-    private static final int WHITE = Color.WHITE;
-    private static final int INK = 0xff252b46;
-    private static final int MUTED = 0xff4d5c77;
-    private static final int BLUE = 0xff454570;
-    private static final int BORDER = 0xffe3e1da;
-    private static final int[] TINT = {0xffffe7a9, 0xffffe7a9, 0xffdfede7, 0xffe5efe9};
-    private static final int[] SHADE = {0xff684500, 0xff684500, 0xff31594b, 0xff31594b};
+    private static final String[] THEMES = {"Как в системе", "Светлая", "Тёмная"};
+    private static final int[] SHIFT_FILLS = {R.color.work_fill, R.color.work_fill, R.color.recovery_fill, R.color.off_fill};
+    private static final int[] SHIFT_TEXT = {R.color.work_text, R.color.work_text, R.color.rest_text, R.color.rest_text};
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
     private LocalDate selected = LocalDate.now();
     private YearMonth month = YearMonth.from(selected);
@@ -54,6 +49,34 @@ public final class MainActivity extends Activity {
     private final Shizuku.OnBinderDeadListener binderDead = () -> runOnUiThread(this::sync);
     private final Shizuku.OnRequestPermissionResultListener permissionResult = (code, result) ->
         runOnUiThread(this::sync);
+
+    @Override protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(base);
+        int theme = Automation.prefs(base).getInt("appearance", 0);
+        if (theme == 1 || theme == 2) {
+            var override = new android.content.res.Configuration();
+            override.uiMode = theme == 1 ? android.content.res.Configuration.UI_MODE_NIGHT_NO
+                : android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            applyOverrideConfiguration(override);
+        }
+    }
+
+    private void addAppearance(LinearLayout content) {
+        var prefs = Automation.prefs(this);
+        int current = prefs.getInt("appearance", 0);
+        Button theme = action("Тема · " + THEMES[current], getColor(R.color.surface),
+            getColor(R.color.ink), () -> new AlertDialog.Builder(this).setTitle("Тема оформления")
+                .setSingleChoiceItems(THEMES, current, (dialog, index) -> {
+                    dialog.dismiss();
+                    if (index != current) {
+                        prefs.edit().putInt("appearance", index).apply();
+                        recreate();
+                    }
+                }).setNegativeButton("Отмена", null).show());
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.bottomMargin = dp(12);
+        content.addView(theme, size);
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -103,12 +126,14 @@ public final class MainActivity extends Activity {
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
-        scroll.setBackgroundColor(PAPER);
+        scroll.setBackgroundColor(getColor(R.color.page));
         LinearLayout shell = column();
-        shell.setBackgroundColor(PAPER);
+        shell.setBackgroundColor(getColor(R.color.page));
         shell.setOnApplyWindowInsetsListener((view, insets) -> {
             var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            int width = getWindowManager().getCurrentWindowMetrics().getBounds().width() - bars.left - bars.right;
+            int margin = Math.max(0, (width - dp(680)) / 2);
+            view.setPadding(bars.left + margin, bars.top, bars.right + margin, bars.bottom);
             return insets;
         });
         shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -118,8 +143,8 @@ public final class MainActivity extends Activity {
         LinearLayout title = row();
         title.setGravity(Gravity.CENTER_VERTICAL);
         title.setPadding(0, 0, 0, dp(12));
-        title.addView(label(settings ? "Настройки" : "Мои смены", 31, INK, true), weight(1));
-        if (!settings) title.addView(action("Сегодня", WHITE, INK, () -> {
+        title.addView(label(settings ? "Настройки" : "Мои смены", 31, getColor(R.color.ink), true), weight(1));
+        if (!settings) title.addView(action("Сегодня", getColor(R.color.surface), getColor(R.color.ink), () -> {
             selected = LocalDate.now();
             month = YearMonth.from(selected);
             render();
@@ -127,19 +152,20 @@ public final class MainActivity extends Activity {
         content.addView(title);
 
         if (settings) {
+            addAppearance(content);
             addAutomation(content, plan);
             if (plan != null) addHours(content, plan);
         } else {
             addSelected(content, plan);
             addCalendar(content, plan);
-            content.addView(action("Настроить уведомления", WHITE, INK, () -> switchPage(true)));
+            content.addView(action("Настроить уведомления", getColor(R.color.surface), getColor(R.color.ink), () -> switchPage(true)));
         }
         LinearLayout navigation = row();
-        navigation.setBackgroundColor(WHITE);
+        navigation.setBackgroundColor(getColor(R.color.surface));
         navigation.setPadding(dp(12), dp(6), dp(12), dp(6));
         for (boolean destination : new boolean[]{false, true}) {
             Button tab = action(destination ? "Настройки" : "Календарь",
-                destination == settings ? 0xffeae8f3 : WHITE, INK, () -> switchPage(destination));
+                destination == settings ? getColor(R.color.accent_surface) : getColor(R.color.surface), getColor(R.color.ink), () -> switchPage(destination));
             tab.setSelected(destination == settings);
             navigation.addView(tab, weight(1));
         }
@@ -165,16 +191,16 @@ public final class MainActivity extends Activity {
         LinearLayout card = card(content);
         LinearLayout heading = row();
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        Button previous = action("‹", PAPER, BLUE, () -> moveMonth(-1));
+        Button previous = action("‹", getColor(R.color.page), getColor(R.color.accent), () -> moveMonth(-1));
         previous.setContentDescription("Предыдущий месяц");
-        Button next = action("›", PAPER, BLUE, () -> moveMonth(1));
+        Button next = action("›", getColor(R.color.page), getColor(R.color.accent), () -> moveMonth(1));
         previous.setTextSize(25);
         next.setTextSize(25);
         next.setContentDescription("Следующий месяц");
 
         String monthTitle = month.format(DateTimeFormatter.ofPattern("LLLL yyyy", RU));
         monthTitle = monthTitle.substring(0, 1).toUpperCase(RU) + monthTitle.substring(1);
-        TextView caption = label(monthTitle, 18, INK, true);
+        TextView caption = label(monthTitle, 18, getColor(R.color.ink), true);
         caption.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         heading.addView(caption, weight(1));
         heading.addView(previous, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -183,7 +209,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout weekdays = row();
         for (String weekday : new String[]{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"}) {
-            TextView day = label(weekday, 12, MUTED, true);
+            TextView day = label(weekday, 12, getColor(R.color.muted), true);
             day.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams size = weight(1);
             size.height = -2;
@@ -206,11 +232,18 @@ public final class MainActivity extends Activity {
         if (plan == null) return;
         LinearLayout legend = row();
         legend.setPadding(0, dp(10), 0, 0);
+        var config = getResources().getConfiguration();
+        boolean wrapLegend = Math.min(config.screenWidthDp, 680) < 330 * config.fontScale;
         for (ShiftPlan.Shift shift : ShiftPlan.Shift.values()) {
             int index = shift.ordinal();
-            TextView tag = label(shift.label, 12, SHADE[index], true);
+            if (wrapLegend && index == 2) {
+                card.addView(legend);
+                legend = row();
+                legend.setPadding(0, dp(4), 0, 0);
+            }
+            TextView tag = label(shift.label, 12, getColor(SHIFT_TEXT[index]), true);
             tag.setGravity(Gravity.CENTER);
-            tag.setBackground(shape(TINT[index], 8, TINT[index]));
+            tag.setBackground(shape(getColor(SHIFT_FILLS[index]), 8, getColor(SHIFT_FILLS[index])));
             LinearLayout.LayoutParams size = weight(1);
             size.height = -2;
             tag.setMinHeight(dp(28));
@@ -225,8 +258,8 @@ public final class MainActivity extends Activity {
         boolean chosen = date.equals(selected);
         boolean today = date.equals(LocalDate.now());
         ShiftPlan.Shift shift = plan == null ? null : plan.shift(date);
-        int color = inMonth && shift != null ? TINT[shift.ordinal()] : WHITE;
-        int textColor = !inMonth || shift == null ? MUTED : SHADE[shift.ordinal()];
+        int color = inMonth && shift != null ? getColor(SHIFT_FILLS[shift.ordinal()]) : getColor(R.color.surface);
+        int textColor = !inMonth || shift == null ? getColor(R.color.muted) : getColor(SHIFT_TEXT[shift.ordinal()]);
         LinearLayout cell = column();
         TextView number = label(Integer.toString(date.getDayOfMonth()), 16, textColor, true);
         number.setGravity(Gravity.CENTER);
@@ -238,9 +271,9 @@ public final class MainActivity extends Activity {
         }
         cell.setMinimumHeight(dp(48));
         cell.setGravity(Gravity.CENTER);
-        GradientDrawable fill = shape(color, 10, today ? BLUE : color);
-        if (chosen) fill.setStroke(dp(2), INK);
-        cell.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), fill, null));
+        GradientDrawable fill = shape(color, 10, today ? getColor(R.color.accent) : color);
+        if (chosen) fill.setStroke(dp(2), getColor(R.color.ink));
+        cell.setBackground(new RippleDrawable(ColorStateList.valueOf(getColor(R.color.ripple)), fill, null));
         cell.setContentDescription(date.format(DateTimeFormatter.ofPattern("d MMMM", RU))
             + (shift == null ? "" : ", " + shift.label) + (today ? ", сегодня" : ""));
         cell.setFocusable(true);
@@ -255,7 +288,7 @@ public final class MainActivity extends Activity {
 
     private void addSelected(LinearLayout content, ShiftPlan plan) {
         LinearLayout hero = column();
-        hero.setBackground(shape(INK, 22, INK));
+        hero.setBackground(shape(0xff252b46, 22, 0xff252b46));
         hero.setClipToOutline(true);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.bottomMargin = dp(12);
@@ -270,7 +303,7 @@ public final class MainActivity extends Activity {
         text.addView(label(date.substring(0, 1).toUpperCase(RU) + date.substring(1),
             13, 0xffd5d8e9, false));
         TextView heading = label(shift == null ? "Твой график 2/2" : shiftNames[shift.ordinal()],
-            24, WHITE, true);
+            24, Color.WHITE, true);
         heading.setPadding(0, dp(4), 0, dp(3));
         text.addView(heading);
         String detail = plan == null ? "Укажи свою смену на выбранную дату." : switch (shift) {
@@ -280,15 +313,15 @@ public final class MainActivity extends Activity {
             case OFF -> "Свободный день";
         };
         text.addView(label(detail, 14, 0xffebeafa, false));
-        banner.addView(text, weight(1));
-        banner.addView(new ShiftLandscape(this, shift), new LinearLayout.LayoutParams(dp(85), dp(88)));
-        Button edit = action(plan == null ? "Выбрать смену" : "Изменить цикл", 0xff353b57, WHITE, this::pickShift);
+        banner.addView(text, weight(3));
+        banner.addView(new ShiftLandscape(this, shift), weight(1));
+        Button edit = action(plan == null ? "Выбрать смену" : "Изменить цикл", 0xff353b57, Color.WHITE, this::pickShift);
         hero.addView(edit);
     }
 
     private void addHours(LinearLayout content, ShiftPlan plan) {
         LinearLayout card = card(content);
-        card.addView(label("Часы смен", 17, INK, true));
+        card.addView(label("Часы смен", 17, getColor(R.color.ink), true));
         ShiftPlan displayed = plan == null ? defaults(selected) : plan;
         addHourRow(card, "Дневная", displayed.dayStart(), displayed.dayEnd(), false, plan != null);
         addHourRow(card, "Ночная", displayed.nightStart(), displayed.nightEnd(), true, plan != null);
@@ -298,15 +331,15 @@ public final class MainActivity extends Activity {
                             boolean night, boolean enabled) {
         LinearLayout line = row();
         line.setGravity(Gravity.CENTER_VERTICAL);
-        line.addView(label(title, 14, INK, true), weight(1));
-        Button startButton = action(CLOCK.format(start), PAPER, BLUE, () -> pickHour(night, true, start));
-        Button endButton = action(CLOCK.format(end), PAPER, BLUE, () -> pickHour(night, false, end));
+        line.addView(label(title, 14, getColor(R.color.ink), true), weight(1));
+        Button startButton = action(CLOCK.format(start), getColor(R.color.page), getColor(R.color.accent), () -> pickHour(night, true, start));
+        Button endButton = action(CLOCK.format(end), getColor(R.color.page), getColor(R.color.accent), () -> pickHour(night, false, end));
         startButton.setContentDescription(title + ": начало " + CLOCK.format(start));
         endButton.setContentDescription(title + ": конец " + CLOCK.format(end));
         startButton.setEnabled(enabled);
         endButton.setEnabled(enabled);
         line.addView(startButton);
-        line.addView(label("–", 14, MUTED, false));
+        line.addView(label("–", 14, getColor(R.color.muted), false));
         line.addView(endButton);
         card.addView(line);
     }
@@ -315,7 +348,7 @@ public final class MainActivity extends Activity {
         LinearLayout card = card(content);
         var prefs = Automation.prefs(this);
         boolean active = prefs.getBoolean("active", false);
-        card.addView(label("Уведомления", 20, INK, true));
+        card.addView(label("Уведомления", 20, getColor(R.color.ink), true));
         var selection = ManagedApps.selected(prefs);
         var names = new java.util.ArrayList<String>();
         for (String pkg : selection) {
@@ -327,42 +360,42 @@ public final class MainActivity extends Activity {
         }
         java.util.Collections.sort(names);
         card.addView(label(names.isEmpty() ? "Выбери приложения для работы по графику смен."
-            : String.join(", ", names), 14, MUTED, false));
-        card.addView(action("Выбрать приложения", 0xffeeecf5, BLUE, this::pickApps));
+            : String.join(", ", names), 14, getColor(R.color.muted), false));
+        card.addView(action("Выбрать приложения", getColor(R.color.accent_surface), getColor(R.color.accent), this::pickApps));
         boolean connected = Automation.hasShizuku();
         String status = active || !ManagedApps.originals(prefs).isEmpty()
             ? prefs.getString("status", "Применяем расписание…")
             : "Автоматизация выключена";
-        TextView state = label(status, 15, INK, false);
+        TextView state = label(status, 15, getColor(R.color.ink), false);
         state.setPadding(0, dp(7), 0, dp(6));
         card.addView(state);
         long next = prefs.getLong("next", 0);
         if (next != 0) {
             String time = Instant.ofEpochMilli(next).atZone(ZoneId.systemDefault())
                 .format(DateTimeFormatter.ofPattern("d MMMM, HH:mm", RU));
-            card.addView(label("Следующая проверка · " + time, 13, MUTED, false));
+            card.addView(label("Следующая проверка · " + time, 13, getColor(R.color.muted), false));
         }
         if (active || (!selection.isEmpty() && connected && plan != null)) {
             card.addView(action(active ? "Выключить автоматизацию" : "Включить по графику",
-                INK, WHITE, () -> {
+                getColor(R.color.ink), getColor(R.color.surface), () -> {
                     prefs.edit().putBoolean("active", !active).apply();
                     sync();
                 }));
         } else if (plan == null) {
-            card.addView(action("Выбрать смену в календаре", INK, WHITE, () -> {
+            card.addView(action("Выбрать смену в календаре", getColor(R.color.ink), getColor(R.color.surface), () -> {
                 switchPage(false);
                 pickShift();
             }));
         }
         LinearLayout access = card(content);
-        access.addView(label("Подключение", 20, INK, true));
+        access.addView(label("Подключение", 20, getColor(R.color.ink), true));
         connectionRow(access, "Shizuku", connected ? "Подключён" : "Нет доступа", connected);
-        if (!connected) access.addView(action("Подключить Shizuku", 0xffeeecf5, BLUE, this::connectShizuku));
+        if (!connected) access.addView(action("Подключить Shizuku", getColor(R.color.accent_surface), getColor(R.color.accent), this::connectShizuku));
         boolean exact = Automation.exact(this);
         connectionRow(access, "Точные будильники", exact ? "Разрешены" : "Нет доступа", exact);
         if (!exact) {
-            access.addView(label("Разреши точные будильники для переключения в минуту начала смены.", 14, MUTED, false));
-            access.addView(action("Открыть разрешение", 0xffeeecf5, BLUE, () -> {
+            access.addView(label("Разреши точные будильники для переключения в минуту начала смены.", 14, getColor(R.color.muted), false));
+            access.addView(action("Открыть разрешение", getColor(R.color.accent_surface), getColor(R.color.accent), () -> {
                 Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                     Uri.parse("package:" + getPackageName()));
                 openExternal(intent);
@@ -400,8 +433,8 @@ public final class MainActivity extends Activity {
         LinearLayout line = row();
         line.setPadding(0, dp(12), 0, dp(6));
         line.setGravity(Gravity.CENTER_VERTICAL);
-        line.addView(label(name, 15, INK, true), weight(1));
-        line.addView(label(detail, 13, ready ? 0xff275e50 : 0xff815419, true));
+        line.addView(label(name, 15, getColor(R.color.ink), true), weight(1));
+        line.addView(label(detail, 13, ready ? getColor(R.color.ready) : getColor(R.color.attention), true));
         card.addView(line);
     }
 
@@ -425,11 +458,13 @@ public final class MainActivity extends Activity {
         }
         Intent manager = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
         new AlertDialog.Builder(this).setTitle("Настройка Shizuku")
-            .setMessage("Запусти Shizuku через беспроводную отладку. Затем вернись сюда и предоставь доступ. После перезагрузки Shizuku нужно запустить снова.")
+            .setMessage("Shizuku даёт календарю доступ к переключению уведомлений через ADB. На телефоне подключись к Wi-Fi, включи беспроводную отладку в настройках разработчика и выполни сопряжение по коду из Android. Затем нажми «Запустить» в Shizuku и вернись в календарь. После перезагрузки запуск нужно повторить.")
             .setNegativeButton("Закрыть", null)
-            .setPositiveButton(manager == null ? "Открыть инструкцию" : "Открыть Shizuku", (dialog, button) ->
+            .setNeutralButton("Инструкция", (dialog, button) -> openExternal(new Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://shizuku.rikka.app/guide/setup/"))))
+            .setPositiveButton(manager == null ? "Скачать Shizuku" : "Открыть Shizuku", (dialog, button) ->
                 openExternal(manager != null ? manager : new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://shizuku.rikka.app/guide/setup/"))))
+                    Uri.parse("https://shizuku.rikka.app/download/"))))
             .show();
     }
 
@@ -506,7 +541,7 @@ public final class MainActivity extends Activity {
     private LinearLayout card(LinearLayout parent) {
         LinearLayout layout = column();
         layout.setPadding(dp(14), dp(14), dp(14), dp(14));
-        layout.setBackground(shape(WHITE, 18, BORDER));
+        layout.setBackground(shape(getColor(R.color.surface), 18, getColor(R.color.border)));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.bottomMargin = dp(12);
         parent.addView(layout, size);
@@ -533,7 +568,7 @@ public final class MainActivity extends Activity {
     }
 
     private RippleDrawable touch(int color, int radius, int stroke) {
-        return new RippleDrawable(ColorStateList.valueOf(0x22000000), shape(color, radius, stroke), null);
+        return new RippleDrawable(ColorStateList.valueOf(getColor(R.color.ripple)), shape(color, radius, stroke), null);
     }
 
     private TextView label(String value, int size, int color, boolean bold) {

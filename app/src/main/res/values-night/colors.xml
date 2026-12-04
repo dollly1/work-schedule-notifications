@@ -1,0 +1,17 @@
+<resources>
+    <color name="page">#151721</color>
+    <color name="surface">#222532</color>
+    <color name="ink">#F0EFF7</color>
+    <color name="muted">#B6BDCF</color>
+    <color name="accent">#D1C9FD</color>
+    <color name="border">#373A4A</color>
+    <color name="accent_surface">#39364D</color>
+    <color name="work_fill">#594521</color>
+    <color name="work_text">#FFE3A0</color>
+    <color name="recovery_fill">#293E38</color>
+    <color name="off_fill">#2E423C</color>
+    <color name="rest_text">#CEE7DB</color>
+    <color name="ready">#A3D9C6</color>
+    <color name="attention">#EEC385</color>
+    <color name="ripple">#33FFFFFF</color>
+</resources>

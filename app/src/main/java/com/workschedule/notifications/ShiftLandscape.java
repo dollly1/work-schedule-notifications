@@ -21,9 +21,16 @@ final class ShiftLandscape extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        int width = MeasureSpec.getSize(widthSpec);
+        setMeasuredDimension(width, resolveSize(Math.round(width * 100f / 120f), heightSpec));
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         canvas.save();
-        canvas.scale(getWidth() / 120f, getHeight() / 100f);
+        float scale = Math.min(getWidth() / 120f, getHeight() / 100f);
+        canvas.translate((getWidth() - 120f * scale) / 2f, (getHeight() - 100f * scale) / 2f);
+        canvas.scale(scale, scale);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(0.7f);
         paint.setColor(0xff535870);
