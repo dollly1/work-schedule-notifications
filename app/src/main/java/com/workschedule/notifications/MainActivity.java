@@ -380,6 +380,19 @@ public final class MainActivity extends Activity {
         TextView state = label(status, 15, getColor(R.color.ink), false);
         state.setPadding(0, dp(7), 0, dp(6));
         card.addView(state);
+        if (active && connected && prefs.getBoolean("remoteArmed", false)) {
+            card.addView(label(prefs.getBoolean("remoteWakeAlarm", false)
+                ? "График передан Shizuku · будильник установлен"
+                : "График передан Shizuku · таймер без пробуждения",
+                13, getColor(R.color.muted), false));
+        }
+        long remoteLast = prefs.getLong("remoteLast", 0);
+        if (active && remoteLast != 0) {
+            String time = Instant.ofEpochMilli(remoteLast).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("d MMMM, HH:mm", RU));
+            card.addView(label("Последнее переключение в Shizuku · " + time + "\n"
+                + prefs.getString("remoteResult", ""), 13, getColor(R.color.muted), false));
+        }
         long lastDeadline = prefs.getLong("lastDeadline", 0);
         if (active && lastDeadline != 0) {
             String time = Instant.ofEpochMilli(lastDeadline).atZone(ZoneId.systemDefault())
@@ -397,7 +410,7 @@ public final class MainActivity extends Activity {
         if (active || (!selection.isEmpty() && connected && plan != null)) {
             card.addView(action(active ? "Выключить автоматизацию" : "Включить по графику",
                 getColor(R.color.ink), getColor(R.color.surface), () -> {
-                    prefs.edit().remove("lastDeadline").putBoolean("active", !active).apply();
+                    prefs.edit().remove("lastDeadline").remove("remoteLast").remove("remoteArmed").putBoolean("active", !active).apply();
                     sync();
                     if (!active) requestScheduleNotification();
                 }));

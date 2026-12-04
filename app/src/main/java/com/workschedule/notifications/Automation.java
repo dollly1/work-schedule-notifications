@@ -27,7 +27,7 @@ final class Automation {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static final Shizuku.UserServiceArgs SERVICE = new Shizuku.UserServiceArgs(
         new ComponentName("com.workschedule.notifications", NotificationService.class.getName()))
-        .daemon(false).processNameSuffix("notifications").version(2);
+        .daemon(true).processNameSuffix("notifications").version(3);
     private static final List<Runnable> CALLBACKS = new ArrayList<>();
     private static boolean running;
     private static boolean rerun;
@@ -100,7 +100,7 @@ final class Automation {
         boolean working = active && plan.workingAt(now);
         String success = active ? (working ? "Уведомления включены" : "Уведомления выключены")
             : "Автоматизация выключена";
-        if (packages.isEmpty()) {
+        if (packages.isEmpty() && !prefs.getBoolean("remoteSchedule", false)) {
             prefs.edit().remove("binderMisses").apply();
             finish(context, success, next);
             return;
@@ -116,6 +116,7 @@ final class Automation {
         }
         if (prefs.contains("binderMisses")) prefs.edit().remove("binderMisses").apply();
         var changes = new java.util.LinkedHashMap<String, Boolean>();
+        var targets = new ArrayList<String>();
         int missing = 0;
         var pm = context.getPackageManager();
         for (String pkg : packages) {
@@ -134,14 +135,21 @@ final class Automation {
                 finish(context, "Не удалось сохранить исходные разрешения", now.plusMinutes(5));
                 return;
             }
-            if (current != desired) changes.put(pkg, desired);
-            else if (!manage) ManagedApps.forget(prefs, pkg);
+            if (manage) targets.add(pkg);
+            if (current != desired || (!manage && prefs.getBoolean("remoteSchedule", false))) {
+                changes.put(pkg, desired);
+            } else if (!manage) ManagedApps.forget(prefs, pkg);
         }
         String report = missing == 0 ? success : "Недоступно выбранных приложений: " + missing;
-        if (changes.isEmpty()) {
-            finish(context, report, next);
+        boolean keepService = !targets.isEmpty();
+        if (keepService && !prefs.getBoolean("remoteSchedule", false)
+            && !prefs.edit().putBoolean("remoteSchedule", true).commit()) {
+            finish(context, "Не удалось сохранить состояние расписания", now.plusMinutes(5));
             return;
         }
+        String[] times = keepService ? new String[]{plan.anchor().toString(), plan.dayStart().toString(),
+            plan.dayEnd().toString(), plan.nightStart().toString(), plan.nightEnd().toString(),
+            now.getZone().getId()} : new String[0];
         ZonedDateTime retry = now.plusMinutes(5);
         if (next != null && next.isBefore(retry)) retry = next;
         final ZonedDateTime retryAt = retry;
@@ -164,10 +172,12 @@ final class Automation {
                 completed = true;
                 MAIN.removeCallbacks(timeout);
                 try {
-                    Shizuku.unbindUserService(SERVICE, this, true);
+                    Shizuku.unbindUserService(SERVICE, this, !keepService);
+                    if (!keepService) prefs.edit().remove("remoteSchedule").remove("remoteArmed").apply();
                 } catch (RuntimeException ignored) {
                     // The binder may already have disconnected.
                 }
+                if (!error.isEmpty()) prefs.edit().remove("remoteArmed").apply();
                 if (error.isEmpty()) finish(context, report, next);
                 else finish(context, "Не удалось изменить уведомления. " + error, retryAt);
             }
@@ -178,6 +188,13 @@ final class Automation {
                     var control = INotificationControl.Stub.asInterface(binder);
                     var failed = new ArrayList<String>();
                     var restored = new ArrayList<String>();
+                    android.os.Bundle remote;
+                    try {
+                        remote = control.configure(times, targets.toArray(new String[0]), userId);
+                    } catch (android.os.RemoteException | RuntimeException error) {
+                        MAIN.post(() -> end("Передача графика в Shizuku: " + error));
+                        return;
+                    }
                     for (var entry : changes.entrySet()) {
                         if (completed) return;
                         String pkg = entry.getKey();
@@ -195,6 +212,17 @@ final class Automation {
                     String response = String.join(", ", failed);
                     MAIN.post(() -> {
                         if (completed) return;
+                        if (keepService) {
+                            var edit = prefs.edit().putBoolean("remoteArmed", true)
+                                .putBoolean("remoteWakeAlarm", remote.getBoolean("wake"));
+                            if (remote.getLong("last") > 0) {
+                                edit.putLong("remoteLast", remote.getLong("last"))
+                                    .putString("remoteResult", remote.getString("result", ""));
+                            } else {
+                                edit.remove("remoteLast").remove("remoteResult");
+                            }
+                            edit.apply();
+                        }
                         restored.forEach(pkg -> ManagedApps.forget(prefs, pkg));
                         end(response);
                     });

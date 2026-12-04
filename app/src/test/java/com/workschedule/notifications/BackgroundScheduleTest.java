@@ -62,14 +62,7 @@ public class BackgroundScheduleTest {
     @Test
     @Config(shadows = ConnectedShizuku.class, instrumentedPackages = "rikka.shizuku")
     public void backgroundDeadlineSendsPermissionChangeWithoutOpeningCalendar() throws Exception {
-        String pkg = "com.example.chat";
-        var installed = new android.content.pm.PackageInfo();
-        installed.packageName = pkg;
-        installed.applicationInfo = new android.content.pm.ApplicationInfo();
-        installed.applicationInfo.packageName = pkg;
-        installed.requestedPermissions = new String[]{android.Manifest.permission.POST_NOTIFICATIONS};
-        installed.requestedPermissionsFlags = new int[]{0};
-        Shadows.shadowOf(context.getPackageManager()).installPackage(installed);
+        String pkg = installChat();
         // Keep the entire test inside a working interval, including the midnight rollover.
         LocalTime time = LocalTime.now();
         boolean late = time.isAfter(LocalTime.of(22, 0));
@@ -84,9 +77,76 @@ public class BackgroundScheduleTest {
             done.await(5, java.util.concurrent.TimeUnit.MILLISECONDS);
         }
         assertEquals(0, done.getCount());
+        assertEquals(Boolean.FALSE, ConnectedShizuku.removed);
         assertEquals(pkg, ConnectedShizuku.changed);
         assertTrue(ConnectedShizuku.enabled);
         assertEquals("Уведомления включены", prefs.getString("lastDeadlineResult", ""));
+    }
+
+    private String installChat() {
+        String pkg = "com.example.chat";
+        var installed = new android.content.pm.PackageInfo();
+        installed.packageName = pkg;
+        installed.applicationInfo = new android.content.pm.ApplicationInfo();
+        installed.applicationInfo.packageName = pkg;
+        installed.requestedPermissions = new String[]{android.Manifest.permission.POST_NOTIFICATIONS};
+        installed.requestedPermissionsFlags = new int[]{0};
+        Shadows.shadowOf(context.getPackageManager()).installPackage(installed);
+        return pkg;
+    }
+
+    @Test
+    @Config(shadows = ConnectedShizuku.class, instrumentedPackages = "rikka.shizuku")
+    public void alreadyMutedAppStillHandsOffScheduleAndStopsItOnDisable() throws Exception {
+        installChat();
+        ConnectedShizuku.changed = null;
+        reconcileAndWait();
+        assertNull(ConnectedShizuku.changed);
+        assertTrue(prefs.getBoolean("remoteArmed", false));
+        assertEquals(Boolean.FALSE, ConnectedShizuku.removed);
+        prefs.edit().putBoolean("active", false).apply();
+        reconcileAndWait();
+        assertEquals(Boolean.TRUE, ConnectedShizuku.removed);
+        assertFalse(prefs.getBoolean("remoteSchedule", false));
+        assertTrue(ManagedApps.originals(prefs).isEmpty());
+    }
+
+    private void reconcileAndWait() throws Exception {
+        var done = new java.util.concurrent.CountDownLatch(1);
+        Automation.reconcile(context, done::countDown);
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+        while (done.getCount() != 0 && System.nanoTime() < end) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            done.await(5, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+        assertEquals(0, done.getCount());
+    }
+
+    @Test public void shizukuServiceAppliesBothBoundariesAfterClientDisconnects() throws Exception {
+        var switched = new java.util.concurrent.LinkedBlockingQueue<Boolean>();
+        var service = new NotificationService() {
+            @Override String changePermission(String pkg, boolean enabled, int userId) {
+                if (pkg.equals("com.example.chat") && userId == 10) switched.add(enabled);
+                return "";
+            }
+        };
+        var start = java.time.ZonedDateTime.now().plusSeconds(2);
+        // Keep both boundaries on one calendar day, including tests run just before midnight.
+        if (!start.plusSeconds(1).toLocalDate().equals(start.toLocalDate()))
+            start = start.plusSeconds(1);
+        String[] times = {start.toLocalDate().toString(), start.toLocalTime().toString(),
+            start.plusSeconds(1).toLocalTime().toString(), "20:00", "08:00", start.getZone().getId()};
+        String[] apps = {"com.example.chat"};
+        try {
+            service.configure(times, apps, 10);
+            assertEquals(Boolean.TRUE, switched.poll(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(Boolean.FALSE, switched.poll(4, java.util.concurrent.TimeUnit.SECONDS));
+            var state = service.configure(times, apps, 10);
+            assertTrue(state.getLong("last") > 0);
+            assertEquals("Уведомления выключены", state.getString("result"));
+        } finally {
+            service.configure(new String[0], new String[0], 10);
+        }
     }
 
     @org.robolectric.annotation.Implements(value = rikka.shizuku.Shizuku.class, isInAndroidSdk = false)
@@ -94,6 +154,7 @@ public class BackgroundScheduleTest {
         static final java.util.concurrent.CountDownLatch called = new java.util.concurrent.CountDownLatch(1);
         static volatile String changed;
         static volatile boolean enabled;
+        static volatile Boolean removed;
 
         @org.robolectric.annotation.Implementation
         public static boolean pingBinder() { return true; }
@@ -106,6 +167,14 @@ public class BackgroundScheduleTest {
                                            android.content.ServiceConnection connection) {
             connection.onServiceConnected(null, new INotificationControl.Stub() {
                 public void destroy() {}
+                public android.os.Bundle configure(String[] times, String[] packages, int userId) {
+                    if (packages.length == 0) assertEquals(0, times.length);
+                    else {
+                        assertEquals(6, times.length);
+                        assertArrayEquals(new String[]{"com.example.chat"}, packages);
+                    }
+                    return new android.os.Bundle();
+                }
                 public String setEnabled(String pkg, boolean value, int userId) {
                     changed = pkg;
                     enabled = value;
@@ -117,7 +186,9 @@ public class BackgroundScheduleTest {
 
         @org.robolectric.annotation.Implementation
         public static void unbindUserService(rikka.shizuku.Shizuku.UserServiceArgs args,
-                                             android.content.ServiceConnection connection, boolean remove) {}
+                                             android.content.ServiceConnection connection, boolean remove) {
+            removed = remove;
+        }
     }
 
 }
