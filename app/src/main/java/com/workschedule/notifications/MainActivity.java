@@ -106,6 +106,16 @@ public final class MainActivity extends Activity {
         super.onResume();
         render();
         sync();
+        if (Automation.prefs(this).getBoolean("active", false)) requestScheduleNotification();
+    }
+
+    private void requestScheduleNotification() {
+        var prefs = Automation.prefs(this);
+        if (!prefs.getBoolean("askedScheduleNotification", false)
+            && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("askedScheduleNotification", true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 52);
+        }
     }
 
     @Override protected void onStop() {
@@ -117,6 +127,7 @@ public final class MainActivity extends Activity {
     }
 
     private void sync() {
+        if (visible) ScheduleService.syncLifetime(this);
         Automation.reconcile(this, () -> { if (visible) render(); });
     }
 
@@ -369,6 +380,14 @@ public final class MainActivity extends Activity {
         TextView state = label(status, 15, getColor(R.color.ink), false);
         state.setPadding(0, dp(7), 0, dp(6));
         card.addView(state);
+        long lastDeadline = prefs.getLong("lastDeadline", 0);
+        if (active && lastDeadline != 0) {
+            String time = Instant.ofEpochMilli(lastDeadline).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("d MMMM, HH:mm", RU));
+            String outcome = prefs.getString("lastDeadlineResult", "Проверка…");
+            card.addView(label("Последний сигнал расписания · " + time + "\n" + outcome,
+                13, getColor(R.color.muted), false));
+        }
         long next = prefs.getLong("next", 0);
         if (next != 0) {
             String time = Instant.ofEpochMilli(next).atZone(ZoneId.systemDefault())
@@ -378,8 +397,9 @@ public final class MainActivity extends Activity {
         if (active || (!selection.isEmpty() && connected && plan != null)) {
             card.addView(action(active ? "Выключить автоматизацию" : "Включить по графику",
                 getColor(R.color.ink), getColor(R.color.surface), () -> {
-                    prefs.edit().putBoolean("active", !active).apply();
+                    prefs.edit().remove("lastDeadline").putBoolean("active", !active).apply();
                     sync();
+                    if (!active) requestScheduleNotification();
                 }));
         } else if (plan == null) {
             card.addView(action("Выбрать смену в календаре", getColor(R.color.ink), getColor(R.color.surface), () -> {

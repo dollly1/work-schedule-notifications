@@ -15,7 +15,9 @@ public final class ScheduleReceiver extends BroadcastReceiver {
                 "com.workschedule.notifications.SWITCH" -> { }
             default -> { return; }
         }
+        ScheduleService.syncLifetime(context);
         PendingResult result = goAsync();
-        Automation.reconcile(context, result::finish);
+        if ("com.workschedule.notifications.SWITCH".equals(action)) Automation.onDeadline(context, result::finish);
+        else Automation.reconcile(context, result::finish);
     }
 }

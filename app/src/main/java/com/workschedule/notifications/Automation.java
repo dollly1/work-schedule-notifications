@@ -77,6 +77,15 @@ final class Automation {
         run(app);
     }
 
+    static void onDeadline(Context context, Runnable done) {
+        var prefs = prefs(context);
+        prefs.edit().putLong("lastDeadline", System.currentTimeMillis()).remove("lastDeadlineResult").apply();
+        reconcile(context, () -> {
+            prefs.edit().putString("lastDeadlineResult", prefs.getString("status", "")).apply();
+            if (done != null) done.run();
+        });
+    }
+
     private static void run(Context context) {
         running = true;
         SharedPreferences prefs = prefs(context);
@@ -92,13 +101,20 @@ final class Automation {
         String success = active ? (working ? "Уведомления включены" : "Уведомления выключены")
             : "Автоматизация выключена";
         if (packages.isEmpty()) {
+            prefs.edit().remove("binderMisses").apply();
             finish(context, success, next);
             return;
         }
         if (!hasShizuku()) {
-            finish(context, "Для изменения уведомлений подключи Shizuku.", next);
+            // Shizuku may deliver its binder after the alarm cold-starts our process.
+            int misses = Math.min(7, prefs.getInt("binderMisses", 0));
+            long minutes = Math.min(120, 1L << misses);
+            ZonedDateTime retry = now.plusMinutes(minutes);
+            prefs.edit().putInt("binderMisses", Math.min(7, misses + 1)).apply();
+            finish(context, "Ожидаем подключения Shizuku", next == null || retry.isBefore(next) ? retry : next);
             return;
         }
+        if (prefs.contains("binderMisses")) prefs.edit().remove("binderMisses").apply();
         var changes = new java.util.LinkedHashMap<String, Boolean>();
         int missing = 0;
         var pm = context.getPackageManager();
@@ -194,7 +210,8 @@ final class Automation {
 
     private static void finish(Context context, String status, ZonedDateTime next) {
         PendingIntent alarm = PendingIntent.getBroadcast(context, 0,
-            new Intent(context, ScheduleReceiver.class).setAction("com.workschedule.notifications.SWITCH"),
+            new Intent(context, ScheduleReceiver.class).setAction("com.workschedule.notifications.SWITCH")
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         AlarmManager manager = context.getSystemService(AlarmManager.class);
         if (next == null) manager.cancel(alarm);
