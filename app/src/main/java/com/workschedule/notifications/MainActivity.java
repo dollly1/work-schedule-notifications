@@ -1,0 +1,536 @@
+package com.workschedule.notifications;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.TimePickerDialog;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
+
+import rikka.shizuku.Shizuku;
+
+public final class MainActivity extends Activity {
+    private static final Locale RU = Locale.forLanguageTag("ru");
+    private static final int PAPER = 0xfff7f6f2;
+    private static final int WHITE = Color.WHITE;
+    private static final int INK = 0xff252b46;
+    private static final int MUTED = 0xff4d5c77;
+    private static final int BLUE = 0xff454570;
+    private static final int BORDER = 0xffe3e1da;
+    private static final int[] TINT = {0xffffe7a9, 0xffe0e5ff, 0xffdbefe9, 0xffeef1f7};
+    private static final int[] SHADE = {0xff684500, 0xff35449c, 0xff275e50, 0xff495772};
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
+    private LocalDate selected = LocalDate.now();
+    private YearMonth month = YearMonth.from(selected);
+    private ScrollView scroll;
+    private boolean settings;
+    private final String[] marks = {"Д", "Н", "О", "В"};
+    private final String[] shiftNames = {"Дневная смена", "Ночная смена", "Отсыпной", "Выходной"};
+    private boolean visible;
+
+    private final Shizuku.OnBinderReceivedListener binderReceived = () -> runOnUiThread(this::sync);
+    private final Shizuku.OnBinderDeadListener binderDead = () -> runOnUiThread(this::sync);
+    private final Shizuku.OnRequestPermissionResultListener permissionResult = (code, result) ->
+        runOnUiThread(this::sync);
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (state != null) {
+            selected = LocalDate.parse(state.getString("selected"));
+            month = YearMonth.parse(state.getString("month"));
+            settings = state.getBoolean("settings");
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("settings", settings);
+        state.putString("selected", selected.toString());
+        state.putString("month", month.toString());
+        super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        visible = true;
+        Shizuku.addBinderReceivedListener(binderReceived);
+        Shizuku.addBinderDeadListener(binderDead);
+        Shizuku.addRequestPermissionResultListener(permissionResult);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        render();
+        sync();
+    }
+
+    @Override protected void onStop() {
+        visible = false;
+        Shizuku.removeBinderReceivedListener(binderReceived);
+        Shizuku.removeBinderDeadListener(binderDead);
+        Shizuku.removeRequestPermissionResultListener(permissionResult);
+        super.onStop();
+    }
+
+    private void sync() {
+        Automation.reconcile(this, () -> { if (visible) render(); });
+    }
+
+    private void render() {
+        int position = scroll == null ? 0 : scroll.getScrollY();
+        ShiftPlan plan = Automation.plan(this);
+        scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(PAPER);
+        LinearLayout shell = column();
+        shell.setBackgroundColor(PAPER);
+        shell.setOnApplyWindowInsetsListener((view, insets) -> {
+            var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return insets;
+        });
+        shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout content = column();
+        content.setPadding(dp(16), dp(12), dp(16), dp(14));
+        scroll.addView(content);
+        LinearLayout title = row();
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setPadding(0, 0, 0, dp(12));
+        title.addView(label(settings ? "Настройки" : "Мои смены", 31, INK, true), weight(1));
+        if (!settings) title.addView(action("Сегодня", WHITE, INK, () -> {
+            selected = LocalDate.now();
+            month = YearMonth.from(selected);
+            render();
+        }));
+        content.addView(title);
+
+        if (settings) {
+            addAutomation(content, plan);
+            if (plan != null) addHours(content, plan);
+        } else {
+            addSelected(content, plan);
+            addCalendar(content, plan);
+            if (plan != null) {
+                String status = Automation.prefs(this).getString("status", "Автоматизация выключена");
+                boolean active = Automation.prefs(this).getBoolean("active", false);
+                String summary = active ? status : "Настроить уведомления Teams";
+                content.addView(action(summary, WHITE, INK, () -> switchPage(true)));
+            }
+        }
+        LinearLayout navigation = row();
+        navigation.setBackgroundColor(WHITE);
+        navigation.setPadding(dp(12), dp(6), dp(12), dp(6));
+        for (boolean destination : new boolean[]{false, true}) {
+            Button tab = action(destination ? "Настройки" : "Календарь",
+                destination == settings ? 0xffeae8f3 : WHITE, INK, () -> switchPage(destination));
+            tab.setSelected(destination == settings);
+            navigation.addView(tab, weight(1));
+        }
+        shell.addView(navigation);
+        setContentView(shell);
+        ScrollView current = scroll;
+        current.post(() -> current.scrollTo(0, position));
+    }
+
+    private void switchPage(boolean destination) {
+        if (settings == destination) return;
+        settings = destination;
+        scroll = null;
+        render();
+    }
+
+    @Override public void onBackPressed() {
+        if (settings) switchPage(false);
+        else super.onBackPressed();
+    }
+
+    private void addCalendar(LinearLayout content, ShiftPlan plan) {
+        LinearLayout card = card(content);
+        LinearLayout heading = row();
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        Button previous = action("‹", PAPER, BLUE, () -> moveMonth(-1));
+        previous.setContentDescription("Предыдущий месяц");
+        Button next = action("›", PAPER, BLUE, () -> moveMonth(1));
+        previous.setTextSize(25);
+        next.setTextSize(25);
+        next.setContentDescription("Следующий месяц");
+
+        String monthTitle = month.format(DateTimeFormatter.ofPattern("LLLL yyyy", RU));
+        monthTitle = monthTitle.substring(0, 1).toUpperCase(RU) + monthTitle.substring(1);
+        TextView caption = label(monthTitle, 18, INK, true);
+        caption.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        heading.addView(caption, weight(1));
+        heading.addView(previous, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        heading.addView(next, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        card.addView(heading);
+
+        LinearLayout weekdays = row();
+        for (String weekday : new String[]{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"}) {
+            TextView day = label(weekday, 12, MUTED, true);
+            day.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams size = weight(1);
+            size.height = -2;
+            day.setMinHeight(dp(30));
+            weekdays.addView(day, size);
+        }
+        card.addView(weekdays);
+
+        LocalDate first = month.atDay(1);
+        LocalDate date = first.minusDays(first.getDayOfWeek().getValue() - 1L);
+        do {
+            LinearLayout week = row();
+            for (int i = 0; i < 7; i++) {
+                week.addView(dayCell(date, plan), cellSize());
+                date = date.plusDays(1);
+            }
+            card.addView(week);
+        } while (!date.isAfter(month.atEndOfMonth()));
+
+        if (plan == null) return;
+        LinearLayout legend = row();
+        legend.setPadding(0, dp(10), 0, 0);
+        for (ShiftPlan.Shift shift : ShiftPlan.Shift.values()) {
+            int index = shift.ordinal();
+            TextView tag = label(shift.label, 12, SHADE[index], true);
+            tag.setGravity(Gravity.CENTER);
+            tag.setBackground(shape(TINT[index], 8, TINT[index]));
+            LinearLayout.LayoutParams size = weight(1);
+            size.height = -2;
+            tag.setMinHeight(dp(28));
+            size.setMargins(dp(2), 0, dp(2), 0);
+            legend.addView(tag, size);
+        }
+        card.addView(legend);
+    }
+
+    private View dayCell(LocalDate date, ShiftPlan plan) {
+        boolean inMonth = YearMonth.from(date).equals(month);
+        boolean chosen = date.equals(selected);
+        boolean today = date.equals(LocalDate.now());
+        ShiftPlan.Shift shift = plan == null ? null : plan.shift(date);
+        int color = chosen ? INK : inMonth && shift != null ? TINT[shift.ordinal()] : WHITE;
+        int textColor = chosen ? WHITE : !inMonth || shift == null ? MUTED : SHADE[shift.ordinal()];
+        LinearLayout cell = column();
+        TextView number = label(Integer.toString(date.getDayOfMonth()), 16, textColor, true);
+        number.setGravity(Gravity.CENTER);
+        cell.addView(number);
+        if (shift != null && inMonth) {
+            TextView mark = label(marks[shift.ordinal()], 10, textColor, true);
+            mark.setGravity(Gravity.CENTER);
+            cell.addView(mark);
+        }
+        cell.setMinimumHeight(dp(48));
+        cell.setGravity(Gravity.CENTER);
+        cell.setBackground(touch(color, 10, today && !chosen ? BLUE : color));
+        cell.setContentDescription(date.format(DateTimeFormatter.ofPattern("d MMMM", RU))
+            + (shift == null ? "" : ", " + shift.label) + (today ? ", сегодня" : ""));
+        cell.setFocusable(true);
+        cell.setSelected(chosen);
+        cell.setOnClickListener(view -> {
+            selected = date;
+            month = YearMonth.from(date);
+            render();
+        });
+        return cell;
+    }
+
+    private void addSelected(LinearLayout content, ShiftPlan plan) {
+        LinearLayout hero = column();
+        hero.setBackground(shape(INK, 22, INK));
+        hero.setClipToOutline(true);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.bottomMargin = dp(12);
+        content.addView(hero, size);
+        ShiftPlan.Shift shift = plan == null ? null : plan.shift(selected);
+        LinearLayout banner = row();
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        hero.addView(banner);
+        LinearLayout text = column();
+        text.setPadding(dp(18), dp(14), dp(2), dp(12));
+        String date = selected.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", RU));
+        text.addView(label(date.substring(0, 1).toUpperCase(RU) + date.substring(1),
+            13, 0xffd5d8e9, false));
+        TextView heading = label(shift == null ? "Твой график 2/2" : shiftNames[shift.ordinal()],
+            24, WHITE, true);
+        heading.setPadding(0, dp(4), 0, dp(3));
+        text.addView(heading);
+        String detail = plan == null ? "Укажи свою смену на выбранную дату." : switch (shift) {
+            case DAY -> CLOCK.format(plan.dayStart()) + " — " + CLOCK.format(plan.dayEnd());
+            case NIGHT -> CLOCK.format(plan.nightStart()) + " — " + CLOCK.format(plan.nightEnd()) + " завтра";
+            case RECOVERY -> "Конец ночной в " + CLOCK.format(plan.nightEnd());
+            case OFF -> "Свободный день";
+        };
+        text.addView(label(detail, 14, 0xffebeafa, false));
+        banner.addView(text, weight(1));
+        banner.addView(new ShiftLandscape(this, shift), new LinearLayout.LayoutParams(dp(85), dp(88)));
+        Button edit = action(plan == null ? "Выбрать смену" : "Изменить цикл", 0xff353b57, WHITE, this::pickShift);
+        hero.addView(edit);
+    }
+
+    private void addHours(LinearLayout content, ShiftPlan plan) {
+        LinearLayout card = card(content);
+        card.addView(label("Часы смен", 17, INK, true));
+        ShiftPlan displayed = plan == null ? defaults(selected) : plan;
+        addHourRow(card, "Дневная", displayed.dayStart(), displayed.dayEnd(), false, plan != null);
+        addHourRow(card, "Ночная", displayed.nightStart(), displayed.nightEnd(), true, plan != null);
+    }
+
+    private void addHourRow(LinearLayout card, String title, LocalTime start, LocalTime end,
+                            boolean night, boolean enabled) {
+        LinearLayout line = row();
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.addView(label(title, 14, INK, true), weight(1));
+        Button startButton = action(CLOCK.format(start), PAPER, BLUE, () -> pickHour(night, true, start));
+        Button endButton = action(CLOCK.format(end), PAPER, BLUE, () -> pickHour(night, false, end));
+        startButton.setContentDescription(title + ": начало " + CLOCK.format(start));
+        endButton.setContentDescription(title + ": конец " + CLOCK.format(end));
+        startButton.setEnabled(enabled);
+        endButton.setEnabled(enabled);
+        line.addView(startButton);
+        line.addView(label("–", 14, MUTED, false));
+        line.addView(endButton);
+        card.addView(line);
+    }
+
+    private void addAutomation(LinearLayout content, ShiftPlan plan) {
+        LinearLayout card = card(content);
+        var prefs = Automation.prefs(this);
+        boolean active = prefs.getBoolean("active", false);
+        card.addView(label("Уведомления Teams", 20, INK, true));
+        boolean connected = Automation.hasShizuku();
+        boolean teams;
+        try {
+            getPackageManager().getApplicationInfo(TeamsService.TEAMS_PACKAGE, 0);
+            teams = true;
+        } catch (PackageManager.NameNotFoundException missing) {
+            teams = false;
+        }
+        String status = active || prefs.getBoolean("restore", false)
+            ? prefs.getString("status", "Применяем расписание…")
+            : "Автоматизация выключена";
+        TextView state = label(status, 15, INK, false);
+        state.setPadding(0, dp(7), 0, dp(6));
+        card.addView(state);
+        long next = prefs.getLong("next", 0);
+        if (next != 0) {
+            String time = Instant.ofEpochMilli(next).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("d MMMM, HH:mm", RU));
+            card.addView(label("Следующая проверка · " + time, 13, MUTED, false));
+        }
+        if (active || (teams && connected && plan != null)) {
+            card.addView(action(active ? "Выключить автоматизацию" : "Включить по графику",
+                INK, WHITE, () -> {
+                    prefs.edit().putBoolean("active", !active).apply();
+                    sync();
+                }));
+        } else if (plan == null) {
+            card.addView(action("Выбрать смену в календаре", INK, WHITE, () -> {
+                switchPage(false);
+                pickShift();
+            }));
+        }
+        LinearLayout access = card(content);
+        access.addView(label("Подключение", 20, INK, true));
+        connectionRow(access, "Microsoft Teams", teams ? "В этом профиле" : "Не найден", teams);
+        if (!teams) access.addView(label("Установи календарь и Teams в одном профиле Android.", 14, MUTED, false));
+        connectionRow(access, "Shizuku", connected ? "Подключён" : "Нет доступа", connected);
+        if (!connected) access.addView(action("Подключить Shizuku", 0xffeeecf5, BLUE, this::connectShizuku));
+        boolean exact = Automation.exact(this);
+        connectionRow(access, "Точные будильники", exact ? "Разрешены" : "Нет доступа", exact);
+        if (!exact) {
+            access.addView(label("Разреши точные будильники для переключения в минуту начала смены.", 14, MUTED, false));
+            access.addView(action("Открыть разрешение", 0xffeeecf5, BLUE, () -> {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:" + getPackageName()));
+                openExternal(intent);
+            }));
+        }
+    }
+
+    private void connectionRow(LinearLayout card, String name, String detail, boolean ready) {
+        LinearLayout line = row();
+        line.setPadding(0, dp(12), 0, dp(6));
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.addView(label(name, 15, INK, true), weight(1));
+        line.addView(label(detail, 13, ready ? 0xff275e50 : 0xff815419, true));
+        card.addView(line);
+    }
+
+    private void openExternal(Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (android.content.ActivityNotFoundException error) {
+            new AlertDialog.Builder(this).setMessage("Этот экран недоступен. Открой настройки вручную.")
+                .setPositiveButton("ОК", null).show();
+        }
+    }
+
+    private void connectShizuku() {
+        if (Shizuku.pingBinder()) {
+            try {
+                Shizuku.requestPermission(41);
+                return;
+            } catch (RuntimeException ignored) {
+                // Show the setup steps if access can't be requested.
+            }
+        }
+        Intent manager = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+        new AlertDialog.Builder(this).setTitle("Настройка Shizuku")
+            .setMessage("Запусти Shizuku через беспроводную отладку. Затем вернись сюда и предоставь доступ. После перезагрузки Shizuku нужно запустить снова.")
+            .setNegativeButton("Закрыть", null)
+            .setPositiveButton(manager == null ? "Открыть инструкцию" : "Открыть Shizuku", (dialog, button) ->
+                openExternal(manager != null ? manager : new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://shizuku.rikka.app/guide/setup/"))))
+            .show();
+    }
+
+    private void moveMonth(int step) {
+        month = month.plusMonths(step);
+        selected = month.atDay(Math.min(selected.getDayOfMonth(), month.lengthOfMonth()));
+        render();
+    }
+
+    private void pickShift() {
+        ShiftPlan current = Automation.plan(this);
+        final int[] choice = {current == null ? -1 : current.shift(selected).ordinal()};
+        AlertDialog picker = new AlertDialog.Builder(this)
+            .setTitle("Смена на " + selected.format(DateTimeFormatter.ofPattern("d MMMM", RU)))
+            .setSingleChoiceItems(shiftNames, choice[0], (dialog, index) -> {
+                choice[0] = index;
+                ((AlertDialog)dialog).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+            })
+            .setPositiveButton("Применить ко всему циклу", (dialog, button) -> {
+                int index = choice[0];
+                ShiftPlan previous = Automation.plan(this);
+                LocalDate anchor = selected.minusDays(index);
+                ShiftPlan revised = previous == null ? defaults(anchor)
+                    : new ShiftPlan(anchor, previous.dayStart(), previous.dayEnd(),
+                        previous.nightStart(), previous.nightEnd());
+                Automation.save(this, revised);
+                render();
+                sync();
+            }).setNegativeButton("Отмена", null).create();
+        picker.show();
+        picker.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(choice[0] >= 0);
+    }
+
+    private void pickHour(boolean night, boolean start, LocalTime oldValue) {
+        new TimePickerDialog(this, (picker, hour, minute) -> {
+            ShiftPlan plan = Automation.plan(this);
+            LocalTime value = LocalTime.of(hour, minute);
+            try {
+                ShiftPlan revised = new ShiftPlan(plan.anchor(),
+                    !night && start ? value : plan.dayStart(),
+                    !night && !start ? value : plan.dayEnd(),
+                    night && start ? value : plan.nightStart(),
+                    night && !start ? value : plan.nightEnd());
+                Automation.save(this, revised);
+                render();
+                sync();
+            } catch (IllegalArgumentException error) {
+                new AlertDialog.Builder(this).setMessage(error.getMessage()).setPositiveButton("ОК", null).show();
+            }
+        }, oldValue.getHour(), oldValue.getMinute(), true).show();
+    }
+
+    private ShiftPlan defaults(LocalDate anchor) {
+        return new ShiftPlan(anchor, LocalTime.of(8, 0), LocalTime.of(20, 0),
+            LocalTime.of(20, 0), LocalTime.of(8, 0));
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout row() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.HORIZONTAL);
+        return layout;
+    }
+
+    private LinearLayout card(LinearLayout parent) {
+        LinearLayout layout = column();
+        layout.setPadding(dp(14), dp(14), dp(14), dp(14));
+        layout.setBackground(shape(WHITE, 18, BORDER));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.bottomMargin = dp(12);
+        parent.addView(layout, size);
+        return layout;
+    }
+
+    private LinearLayout.LayoutParams weight(int weight) {
+        return new LinearLayout.LayoutParams(0, -2, weight);
+    }
+
+    private LinearLayout.LayoutParams cellSize() {
+        LinearLayout.LayoutParams size = weight(1);
+        size.height = -2;
+        size.setMargins(dp(2), dp(2), dp(2), dp(2));
+        return size;
+    }
+
+    private GradientDrawable shape(int color, int radius, int stroke) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setCornerRadius(dp(radius));
+        drawable.setStroke(dp(1), stroke);
+        return drawable;
+    }
+
+    private RippleDrawable touch(int color, int radius, int stroke) {
+        return new RippleDrawable(ColorStateList.valueOf(0x22000000), shape(color, radius, stroke), null);
+    }
+
+    private TextView label(String value, int size, int color, boolean bold) {
+        TextView label = new TextView(this);
+        label.setText(value);
+        label.setTextSize(size);
+        label.setTextColor(color);
+        if (bold) label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return label;
+    }
+
+    private Button action(String name, int background, int color, Runnable listener) {
+        Button button = new Button(this);
+        button.setText(name);
+        button.setStateListAnimator(null);
+        button.setAllCaps(false);
+        button.setTextColor(color);
+        button.setTextSize(13);
+        button.setMinimumWidth(dp(40));
+        button.setMinWidth(dp(40));
+        button.setMinHeight(dp(48));
+        button.setPadding(dp(10), 0, dp(10), 0);
+        button.setBackground(touch(background, 10, background));
+        button.setOnClickListener(view -> listener.run());
+        return button;
+    }
+}
